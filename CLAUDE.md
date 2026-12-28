@@ -30,6 +30,7 @@ All source is in `src/` (pytest `pythonpath = ["src"]`, so tests import modules 
 | `web.py` | Flask app (daemon thread), SSE live updates, REST API |
 | `weather.py`, `radio.py`, `bandplan.py`, `marine.py` | Feature modules (yr.no / met.no, HamQSL, IARU R1, marine VHF) |
 | `flipper.py` | Flipper Zero serial SubGHz sender |
+| `link.py` | Radio link supervision: packet-silence watchdog, link state, interface proxy |
 | `dummy.py` | `DummyInterface` for running without hardware |
 | `log_config.py` | structlog setup — use `log = structlog.get_logger()` and event-style keys (`log.info("message_sent", to=...)`) |
 | `templates/` | Jinja templates, Bootstrap 5 via CDN, Leaflet map |
@@ -40,6 +41,7 @@ All source is in `src/` (pytest `pythonpath = ["src"]`, so tests import modules 
 - Rate-limit cost per command is documented in `config.yaml`; keep that comment current when adding commands.
 - Incoming packets come via pypubsub (`meshtastic.receive.text`). DMs are detected by `packet["toId"] != "^all"`; DM replies use `destinationId=<sender>, channelIndex=0`, channel replies use `channelIndex=<channel>`. Sends go through `send_text_with_retry`.
 - Packets are deduplicated by packet ID (relayed copies).
+- `supervise_link()` in `main.py` reconnects when the link drops or no packets arrive for `connection.silence_timeout_seconds`. `isConnected` is a `threading.Event`, so use `link.is_connected()`. Background threads take the `InterfaceProxy`, never a raw interface.
 - Config: `config.yaml`, overridable by env vars `MESHTASTIC__SECTION__KEY` (type inferred from the YAML value). Reloaded on SIGHUP.
 - Shared runtime state lives in the `bot_state` dict, which the web app also reads (e.g. `flipper_cfg`).
 - **Web**: no raw SQL in `web.py`; all DB access goes through `db.py`. Admin pages/endpoints use `@require_admin` (HTTP basic auth from `admin:` config). Public: `/`, `/status`, `/nodes`, `/map`, `/health`, `/api/messages`, `/api/nodes`, `/api/events`. API docs are in `docs/api/`.

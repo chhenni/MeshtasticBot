@@ -32,6 +32,13 @@ from db import (
     upsert_node,
 )
 from dummy import DummyInterface, run_dummy_loop
+from link import (
+    DEFAULT_SILENCE_TIMEOUT_SECONDS,
+    InterfaceProxy,
+    PacketWatchdog,
+    close_with_timeout,
+    is_connected,
+)
 from log_config import configure_logging
 from version import VERSION_STRING
 from weather import (
@@ -149,6 +156,10 @@ def validate_config(cfg: dict) -> None:
         errors.append(f"connection.type must be 'serial', 'tcp', or 'ble' — got '{kind}'")
     if kind == "tcp" and not conn.get("host"):
         errors.append("connection.host is required when connection.type is 'tcp'")
+    if float(conn.get("silence_timeout_seconds", 0)) < 0:
+        errors.append(
+            f"connection.silence_timeout_seconds must be >= 0 — got {conn['silence_timeout_seconds']}"
+        )
 
     weather_cfg = cfg.get("weather", {})
     if weather_cfg.get("enabled", True):
@@ -194,7 +205,15 @@ def connect(cfg: dict):
     if kind == "serial":
         port = conn.get("port")
         log.info("connecting", transport="serial", port=port or "auto")
-        return meshtastic.serial_interface.SerialInterface(devPath=port)
+        interface = meshtastic.serial_interface.SerialInterface(devPath=port, connectNow=False)
+        try:
+            interface.connect()
+            interface.waitForConfig()
+        except Exception:
+            # The port is opened exclusively: release it or every retry would fail.
+            close_with_timeout(interface)
+            raise
+        return interface
 
     if kind == "tcp":
         host = conn["host"]
@@ -545,6 +564,33 @@ def node_sync_loop(
             log.warning("node_sync_failed", error=str(exc))
 
 
+def supervise_link(
+    cfg: dict, live: InterfaceProxy, bot_state: dict, watchdog: PacketWatchdog,
+    shutdown_event: threading.Event, poll_seconds: float = 1.0,
+) -> None:
+    """Block until shutdown, reconnecting when the link is lost or goes silent.
+
+    Pubsub subscriptions stay in place, so packets the radio queued while the
+    link was down are handled as soon as it delivers them.
+    """
+    while not shutdown_event.wait(timeout=poll_seconds):
+        connected = is_connected(live.current)
+        bot_state["connected"] = connected
+        if connected and not watchdog.expired():
+            continue
+        if connected:
+            log.warning("device_silent", silent_s=round(watchdog.silent_for()))
+        else:
+            log.warning("device_disconnected")
+        bot_state["connected"] = False
+        close_with_timeout(live.current)
+        live.current = connect_with_retry(cfg)
+        bot_state["interface"] = live.current
+        bot_state["connected"] = True
+        watchdog.reset()
+        log.info("device_reconnected")
+
+
 def main():
     parser = argparse.ArgumentParser(description="MeshtasticBot")
     parser.add_argument("--dummy", action="store_true",
@@ -574,6 +620,7 @@ def main():
         log.info("dummy_mode_active")
     else:
         interface = connect_with_retry(cfg)
+    live = InterfaceProxy(interface)
 
     msg_log_cfg = cfg.get("message_log", {})
     db_conn = None
@@ -594,7 +641,7 @@ def main():
         log.info("initial_node_sync", nodes=n)
         background_threads.append(threading.Thread(
             target=node_sync_loop,
-            args=(interface, db_conn, shutdown_event),
+            args=(live, db_conn, shutdown_event),
             daemon=True,
         ))
 
@@ -645,7 +692,7 @@ def main():
         interval = weather_cfg.get("interval_seconds", 3600)
         background_threads.append(threading.Thread(
             target=weather_alert_loop,
-            args=(interface, channel, county, interval, shutdown_event),
+            args=(live, channel, county, interval, shutdown_event),
             daemon=True,
         ))
 
@@ -666,32 +713,20 @@ def main():
         run_dummy_loop(handler, channel, log_channel=log_channel)
         interface.close()
     else:
+        watchdog = PacketWatchdog(float(
+            cfg.get("connection", {}).get("silence_timeout_seconds", DEFAULT_SILENCE_TIMEOUT_SECONDS)
+        ))
         pub.subscribe(handler, "meshtastic.receive.text")
+        pub.subscribe(watchdog.on_packet, "meshtastic.receive")
         log.info("bot_ready", channel=channel)
         try:
-            while not shutdown_event.is_set():
-                shutdown_event.wait(timeout=1)
-                # Reconnect if the interface has lost connection
-                if getattr(interface, "isConnected", None) is not None and not interface.isConnected:
-                    log.warning("device_disconnected")
-                    try:
-                        pub.unsubscribe(handler, "meshtastic.receive.text")
-                    except Exception:
-                        pass
-                    try:
-                        interface.close()
-                    except Exception:
-                        pass
-                    interface = connect_with_retry(cfg)
-                    bot_state["interface"] = interface
-                    pub.subscribe(handler, "meshtastic.receive.text")
-                    log.info("device_reconnected")
+            supervise_link(cfg, live, bot_state, watchdog, shutdown_event)
         finally:
             log.info("shutdown_started")
             shutdown_event.set()
             for t in background_threads:
                 t.join(timeout=5)
-            interface.close()
+            live.current.close()
             log.info("shutdown_complete")
 
 
