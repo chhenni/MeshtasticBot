@@ -7,6 +7,9 @@ connection:
   # type: serial | tcp | ble
   type: serial
   port: /dev/meshtastic
+  # Reconnect if the radio delivers no packets of any kind for this long
+  # (in seconds). Raise it on a very quiet mesh; 0 disables. Default: 900
+  silence_timeout_seconds: 900
 
   # tcp: set 'host' to the node's IP address or hostname
   # host: 192.168.1.100

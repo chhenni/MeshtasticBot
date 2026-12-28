@@ -39,6 +39,7 @@ python src/main.py          # or ./run_dummy.sh for no-device dummy mode
 - Direct messages are detected by checking `packet.get("toId") != "^all"`.
 - **Commands are defined once in `COMMAND_REGISTRY` in `src/commands.py`.** Each handler has the signature `handler(text, reply_fn, ctx: BotContext) -> None`. Dispatch (`COMMANDS`), aliases, privilege gating (`PRIVILEGED_COMMANDS`) and `/help` pages are all derived from the registry.
 - Connection type (serial / tcp / ble) is selected in `config.yaml` and resolved in the `connect()` function.
+- `supervise_link()` in `main.py` reconnects when the link drops or no packets arrive for `connection.silence_timeout_seconds`. `isConnected` is a `threading.Event`, so use `link.is_connected()`. Background threads take the `InterfaceProxy`, never a raw interface.
 - The `api.met.no` weather alerts endpoint: `https://api.met.no/weatherapi/metalerts/2.0/all.json?county=<fylkesnummer>`
 - **Web UI** (`web.py`) is a Flask app started as a daemon thread when `web.enabled: true` in `config.yaml`. Public pages: log viewer (`/`), status (`/status`), nodes (`/nodes`), map (`/map`), `/health`, and JSON APIs (`/api/messages`, `/api/nodes`, `/api/events` SSE). Admin pages/endpoints (`/audit`, `/admin/*`, `/api/send`, `/api/command`) use `@require_admin`. All DB access goes through `db.py` functions — no raw SQL in `web.py`. Templates live in `src/templates/` and use Bootstrap 5 via CDN.
 
